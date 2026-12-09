@@ -17,7 +17,7 @@ Under Secure Boot, the kernel refuses to load unsigned modules, so a driver upda
 ## Quick start
 
 ```bash
-git clone https://github.com/<you>/nvidia-sb-helper.git
+git clone https://github.com/hisoka-root/nvidia-sb-helper.git
 cd nvidia-sb-helper
 chmod +x nvidia-sb-helper.sh
 
@@ -59,7 +59,7 @@ sha256sum -c SHA256SUMS
 
 cosign verify-blob \
   --bundle nvidia-sb-helper.sh.bundle \
-  --certificate-identity-regexp 'https://github.com/<you>/nvidia-sb-helper/\.github/workflows/release\.yml@refs/tags/v.*' \
+  --certificate-identity-regexp 'https://github.com/hisoka-root/nvidia-sb-helper/\.github/workflows/release\.yml@refs/tags/v.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   nvidia-sb-helper.sh
 ```
