@@ -49,7 +49,7 @@ jobs:
       - name: --version and --help
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src ${{ matrix.image }} \
-            bash -c './nvidia-sb-helper.sh --version && ./nvidia-sb-helper.sh --help >/dev/null'
+            bash -c 'bash nvidia-sb-helper.sh --version && bash nvidia-sb-helper.sh --help >/dev/null'
 
       - name: status (distro detection)
         run: |
