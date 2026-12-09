@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # create the release
+  id-token: write   # keyless cosign signing (OIDC)
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint
+        run: |
+          bash -n nvidia-sb-helper.sh
+          shellcheck -S warning nvidia-sb-helper.sh
+
+      - name: Verify tag matches script VERSION
+        run: |
+          script_ver=$(bash nvidia-sb-helper.sh --version | awk '{print $2}')
+          if [ "v${script_ver}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match script VERSION v${script_ver}"
+            exit 1
+          fi
+
+      - name: Build release artifacts
+        run: |
+          mkdir dist
+          install -m 755 nvidia-sb-helper.sh dist/nvidia-sb-helper.sh
+          cd dist
+          sha256sum nvidia-sb-helper.sh > SHA256SUMS
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign artifacts (keyless)
+        run: |
+          cosign sign-blob --yes --bundle dist/nvidia-sb-helper.sh.bundle dist/nvidia-sb-helper.sh
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.bundle dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ShellCheck + shfmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        run: shellcheck -S warning nvidia-sb-helper.sh
+
+      - name: Syntax check
+        run: bash -n nvidia-sb-helper.sh
+
+      # Advisory until the script has been formatted once with:
+      #   shfmt -w -i 2 -ci nvidia-sb-helper.sh
+      # Then remove continue-on-error to make it blocking.
+      - name: shfmt
+        continue-on-error: true
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt mvdan/shfmt:latest -d -i 2 -ci nvidia-sb-helper.sh
+
+  smoke:
+    name: Smoke test (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - fedora:latest
+          - debian:stable
+          - ubuntu:24.04
+          - archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Containers have no Secure Boot, MOK, GPU or Nvidia modules, so this only
+      # verifies that the script parses and detects the distro on each platform.
+      # Real setup/enroll/sign flows need a VM (see README).
+      - name: --version and --help
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src ${{ matrix.image }} \
+            bash -c './nvidia-sb-helper.sh --version && ./nvidia-sb-helper.sh --help >/dev/null'
+
+      - name: status (distro detection)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src ${{ matrix.image }} \
+            bash ./nvidia-sb-helper.sh status
+
+      - name: Unknown command is rejected
+        run: |
+          if docker run --rm -v "$PWD:/src:ro" -w /src ${{ matrix.image }} \
+              bash ./nvidia-sb-helper.sh definitely-not-a-command; then
+            echo "expected a non-zero exit"; exit 1
+          fi

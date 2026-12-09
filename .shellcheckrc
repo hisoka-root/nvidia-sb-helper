@@ -1,0 +1,4 @@
+shell=bash
+external-sources=true
+# PRETTY_NAME and friends come from sourcing /etc/os-release at runtime
+disable=SC2154
