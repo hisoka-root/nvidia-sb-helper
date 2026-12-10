@@ -26,7 +26,7 @@ SELF_INSTALL=/usr/local/sbin/nvidia-sb-helper
 AUTO=0
 REBOOT_NEEDED=0
 
-log()  { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
+log()  { printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG" 2>/dev/null || true; }
 warn() { log "WARN: $*"; }
 die()  { log "ERROR: $*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -40,6 +40,7 @@ detect_distro() {
   . /etc/os-release
   local ids=" ${ID:-} ${ID_LIKE:-} "
   case "$ids" in
+    *" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) die "RHEL-family distros (${PRETTY_NAME:-$ID}) are not supported." ;;
     *" fedora "*)                 FAMILY=fedora ;;
     *" arch "*)                   FAMILY=arch ;;
     *" ubuntu "*)                 FAMILY=ubuntu ;;
@@ -56,14 +57,20 @@ installed_kernels() {
   for d in /lib/modules/*/; do
     [ -f "${d}modules.dep" ] && basename "$d"
   done
+  return 0
 }
 key_enrolled() { have mokutil && mokutil --test-key "$1" 2>/dev/null | grep -qi 'already enrolled'; }
 
 # ---------- key management (non-Fedora / generic) ----------
 gen_key() {
   have openssl || die "openssl is required"
+  if [ -s "$KEY_PRIV" ] && [ -s "$KEY_DER" ]; then
+    local cert_pub key_pub
+    cert_pub=$(openssl x509 -in "$KEY_DER" -pubkey -noout 2>/dev/null || true)
+    key_pub=$(openssl pkey -in "$KEY_PRIV" -pubout 2>/dev/null || true)
+    [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] && return 0
+  fi
   mkdir -p "$KEY_DIR"; chmod 700 "$KEY_DIR"
-  [ -f "$KEY_PRIV" ] && [ -f "$KEY_DER" ] && return 0
   log "Generating module signing key in $KEY_DIR"
   openssl req -new -x509 -newkey rsa:2048 -sha256 -nodes -days 36500 \
     -outform DER -keyout "$KEY_PRIV" -out "$KEY_DER" \
@@ -84,7 +91,7 @@ enroll_key() {  # $1 = DER cert path
   fi
   log "Enrolling key. You'll be asked for a ONE-TIME password."
   log "On next reboot: blue MOK screen -> Enroll MOK -> Continue -> Yes -> enter that password."
-  mokutil --import "$der"
+  mokutil --import "$der" || die "mokutil --import failed for $der"
   REBOOT_NEEDED=1
 }
 
@@ -100,6 +107,14 @@ EOF
 }
 
 # ---------- generic module signer ----------
+SIGN_TMP=()
+cleanup_sign_tmp() {
+  if [ "${#SIGN_TMP[@]}" -gt 0 ]; then
+    rm -f "${SIGN_TMP[@]}"
+  fi
+}
+trap cleanup_sign_tmp EXIT
+
 find_sign_file() {
   local k=$1 c
   for c in \
@@ -113,19 +128,21 @@ find_sign_file() {
   command -v kmodsign 2>/dev/null || return 1
 }
 
-sign_one() {  # $1 module file, $2 sign tool
-  local f=$1 tool=$2 comp="" tmp out
+sign_one() {  # $1 module file, $2 sign tool, $3 our signer (CN)
+  local f=$1 tool=$2 our_signer=${3:-} comp="" tmp out cur
   case "$f" in *.xz) comp=xz;; *.zst) comp=zst;; *.gz) comp=gz;; esac
   tmp=$(mktemp); out=$(mktemp)
+  SIGN_TMP=("$tmp" "$out")
+  cur=$(modinfo -F signer "$f" 2>/dev/null || true)
+  if [ -n "$cur" ] && [ -n "$our_signer" ] && [ "$cur" = "$our_signer" ]; then
+    rm -f "$tmp" "$out"; SIGN_TMP=(); return 0   # already signed with our key
+  fi
   case "$comp" in
     xz)  xz -dc "$f" >"$tmp" ;;
     zst) zstd -dcq "$f" >"$tmp" ;;
     gz)  gzip -dc "$f" >"$tmp" ;;
     *)   cp "$f" "$tmp" ;;
   esac
-  if grep -q 'Module signature appended' < <(tail -c 28 "$tmp"); then
-    rm -f "$tmp" "$out"; return 0   # already signed (by someone)
-  fi
   "$tool" sha256 "$KEY_PRIV" "$KEY_DER" "$tmp"
   case "$comp" in
     xz)  xz -c --check=crc32 "$tmp" >"$out" ;;
@@ -134,7 +151,7 @@ sign_one() {  # $1 module file, $2 sign tool
     *)   cp "$tmp" "$out" ;;
   esac
   cat "$out" >"$f"
-  rm -f "$tmp" "$out"
+  rm -f "$tmp" "$out"; SIGN_TMP=()
   log "Signed $f"
 }
 
@@ -146,12 +163,13 @@ cmd_sign() {
     return 0
   fi
   gen_key
-  local k tool f n=0
+  local k tool f n=0 signer
+  signer=$(openssl x509 -in "$KEY_DER" -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/^subject= *CN=//p' || true)
   for k in $(installed_kernels); do
     mapfile -t mods < <(find "/lib/modules/$k" -type f \( -name 'nvidia*.ko' -o -name 'nvidia*.ko.*' \) 2>/dev/null)
     [ "${#mods[@]}" -gt 0 ] || continue
     tool=$(find_sign_file "$k") || { warn "No sign-file for $k (install kernel headers)"; continue; }
-    for f in "${mods[@]}"; do sign_one "$f" "$tool"; n=$((n+1)); done
+    for f in "${mods[@]}"; do sign_one "$f" "$tool" "$signer"; n=$((n+1)); done
     depmod "$k" || true
   done
   log "Sign pass complete ($n module file(s) checked)."
@@ -191,8 +209,6 @@ fedora_update() {
 }
 
 # ---------- Debian / Ubuntu ----------
-apt_nvidia_pkgs() { dpkg -l 2>/dev/null | awk '/^ii/ && $2 ~ /^(nvidia-|libnvidia-|linux-modules-nvidia)/ {print $2}'; }
-
 debian_setup() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
@@ -269,7 +285,9 @@ cmd_update() {
   local run latest
   run=$(uname -r)
   latest=$(installed_kernels | sort -V | tail -1)
-  [ "$run" != "$latest" ] && log "Newer kernel installed ($latest, running $run) — reboot recommended."
+  if [ -n "$latest" ] && [ "$run" != "$latest" ]; then
+    log "Newer kernel installed ($latest, running $run) — reboot recommended."
+  fi
   sb_enabled && ! key_enrolled "$(active_der)" && warn "Signing key not enrolled — new modules won't load under Secure Boot. Run: $0 enroll"
   log "Update done."
 }
