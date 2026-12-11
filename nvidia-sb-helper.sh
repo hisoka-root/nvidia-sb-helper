@@ -16,7 +16,7 @@
 
 set -Eeuo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 KEY_DIR=/var/lib/nvidia-sb
 KEY_PRIV=$KEY_DIR/MOK.priv
 KEY_DER=$KEY_DIR/MOK.der
